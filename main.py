@@ -1,308 +1,233 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
+import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
-from sklearn.linear_model import LinearRegression
-from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, mean_absolute_percentage_error
-
-# 페이지 기본 설정
-st.set_page_config(
-    page_title="다이아몬드 가격 예측 데이터 분석 보고서",
-    page_icon="💎",
-    layout="wide"
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
 )
 
-# 서열 매핑 및 카테고리 정의
-CUT_ORDER = ['Fair', 'Good', 'Very Good', 'Premium', 'Ideal']
-COLOR_ORDER = ['J', 'I', 'H', 'G', 'F', 'E', 'D']
-CLARITY_ORDER = ['I1', 'SI2', 'SI1', 'VS2', 'VS1', 'VVS2', 'VVS1', 'IF']
+# 음수 부호 깨짐 방지
+plt.rcParams["axes.unicode_minus"] = False
 
-CUT_MAP = {v: i + 1 for i, v in enumerate(CUT_ORDER)}
-COLOR_MAP = {v: i + 1 for i, v in enumerate(COLOR_ORDER)}
-CLARITY_MAP = {v: i + 1 for i, v in enumerate(CLARITY_ORDER)}
+st.set_page_config(
+    page_title="수질 측정망 데이터를 활용한 조류 발생 여부 예측",
+    layout="wide",
+)
 
+# 상단 제목
+st.title("수질 측정망 데이터를 활용한 조류(녹조) 발생 여부 예측 보고서")
+st.caption("학번: 20120 | 데이터 출처: 환경 빅데이터 플랫폼 (물환경수질측정망운영결과DB)")
 
-@st.cache_data
-def load_and_train():
-    df = pd.read_csv("diamonds_clean.csv")
+# 사이드바 설정
+st.sidebar.header("분석 설정")
+uploaded_file = st.sidebar.file_uploader(
+    "물환경수질측정망운영결과DB CSV 파일 업로드", type=["csv"]
+)
 
-    # 범주형 서열 지정 (기준 범주: Fair, J, I1)
-    df_cat = df.copy()
-    df_cat['cut'] = pd.Categorical(df_cat['cut'], categories=CUT_ORDER, ordered=True)
-    df_cat['color'] = pd.Categorical(df_cat['color'], categories=COLOR_ORDER, ordered=True)
-    df_cat['clarity'] = pd.Categorical(df_cat['clarity'], categories=CLARITY_ORDER, ordered=True)
+cpa_threshold = st.sidebar.number_input(
+    "조류 발생 판단 기준치 (클로로필-a, mg/m³)",
+    min_value=1.0,
+    max_value=100.0,
+    value=15.0,
+    step=1.0,
+    help="기준치 이상이면 1(조류 발생), 미만이면 0(미발생)으로 분류합니다.",
+)
 
-    X_ohe = pd.get_dummies(df_cat[['cut', 'color', 'clarity']], drop_first=True, dtype=int)
-    X = pd.concat([np.log(df[['carat']]).rename(columns={'carat': 'log_carat'}), X_ohe], axis=1)
-    y_log = np.log(df['price'])
-    y_orig = df['price']
+# 핵심 수질 변수
+FEATURE_COLS = [
+    "temp",
+    "ph_val",
+    "do_val",
+    "bod_val",
+    "cod_val",
+    "ss_val",
+    "tn_val",
+    "tp_val",
+    "ec_value",
+    "toc_val",
+]
+TARGET_COL = "cpa_val"
+KEY_COLS = FEATURE_COLS + [TARGET_COL]
 
-    # carat 10분위수 층화 분할 (80:20)
-    carat_bins = pd.qcut(df['carat'], q=10, labels=False, duplicates='drop')
-    X_train, X_test, y_train_log, y_test_log, y_train_orig, y_test_orig = train_test_split(
-        X, y_log, y_orig, test_size=0.2, random_state=42, stratify=carat_bins
+COL_NAMES_KR = {
+    "temp": "수온(temp)",
+    "ph_val": "pH(ph_val)",
+    "do_val": "용존산소(do_val)",
+    "bod_val": "BOD(bod_val)",
+    "cod_val": "COD(cod_val)",
+    "ss_val": "부유물질(ss_val)",
+    "tn_val": "총질소(tn_val)",
+    "tp_val": "총인(tp_val)",
+    "ec_value": "전기전도도(ec_value)",
+    "toc_val": "총유기탄소(toc_val)",
+    "cpa_val": "클로로필-a(cpa_val)",
+}
+
+# 탭 구성 (보고서 목차 순)
+tab1, tab2, tab3, tab4 = st.tabs(
+    ["1~3. 개요 및 문제 정의", "4. 데이터 전처리", "5~7. 분할 및 로지스틱 회귀 학습", "8~9. 평가 및 결론"]
+)
+
+with tab1:
+    st.subheader("1. 데이터 찾기")
+    st.write(
+        "환경 빅데이터 플랫폼(envbigdata)에서 물환경수질측정망운영결과DB 데이터를 CSV 파일로 다운로드하여 사용하였다."
     )
 
-    model = LinearRegression()
-    model.fit(X_train, y_train_log)
+    st.subheader("2. 데이터 살펴보기")
+    st.write(
+        "수질측정지점, 조사기관명, 조사기관 위치, 수위, 유량, 수온, 수소이온농도(pH), 용존산소(DO), "
+        "부유물질(SS), 총질소(TN), 총인(TP), 클로로필-a 등의 항목으로 구성되어 있으며 일부 결측치가 존재한다."
+    )
 
-    # Duan's Smearing Factor 계산
-    train_pred_log = model.predict(X_train)
-    smear_factor = float(np.mean(np.exp(y_train_log - train_pred_log)))
+    st.subheader("3. 문제 정의")
+    st.write(
+        "하천 및 호소에서 발생하는 조류(녹조)는 수질 오염과 생태계 교란을 유발한다. "
+        "본 프로젝트에서는 물환경수질측정망의 수온, pH, 용존산소, BOD, COD, 부유물질, 총질소, 총인, "
+        "전기전도도, 총유기탄소 데이터를 독립변수로 설정하고, 클로로필-a(cpa_val) 농도가 기준치 이상인지 여부를 "
+        "조류 발생(1)과 미발생(0)으로 정의한 종속변수로 설정하여 조류 발생 여부를 예측하고자 한다."
+    )
 
-    test_pred_log = model.predict(X_test)
-    test_pred_usd = np.exp(test_pred_log) * smear_factor
-
-    metrics = {
-        "train_n": len(X_train),
-        "test_n": len(X_test),
-        "smear_factor": smear_factor,
-        "intercept": float(model.intercept_),
-        "log_r2": r2_score(y_test_log, test_pred_log),
-        "log_rmse": np.sqrt(mean_squared_error(y_test_log, test_pred_log)),
-        "usd_r2": r2_score(y_test_orig, test_pred_usd),
-        "usd_rmse": np.sqrt(mean_squared_error(y_test_orig, test_pred_usd)),
-        "usd_mae": mean_absolute_error(y_test_orig, test_pred_usd),
-        "usd_mape": mean_absolute_percentage_error(y_test_orig, test_pred_usd) * 100,
-    }
-
-    coef_df = pd.DataFrame({
-        "변수명": ["Intercept"] + list(X.columns),
-        "회귀계수 (β)": [model.intercept_] + list(model.coef_),
-        "가격 상승 효과 (%)": [np.nan] + list((np.exp(model.coef_) - 1) * 100)
-    })
-
-    eval_df = pd.DataFrame({
-        "Actual_USD": y_test_orig.values,
-        "Predicted_USD": test_pred_usd,
-        "Residual_Log": (y_test_log - test_pred_log).values,
-        "carat": df.loc[X_test.index, 'carat'].values,
-        "cut": df.loc[X_test.index, 'cut'].values,
-        "color": df.loc[X_test.index, 'color'].values,
-        "clarity": df.loc[X_test.index, 'clarity'].values
-    })
-
-    return df, model, list(X.columns), metrics, coef_df, eval_df
+if uploaded_file is None:
+    st.info(
+        "왼쪽 사이드바에서 `물환경수질측정망운영결과DB_2021년_01월.csv` 파일을 업로드하면 "
+        "전처리, 8:2 층화 분할, 로지스틱 회귀 모델 학습 및 평가 결과가 자동으로 실행됩니다."
+    )
+    st.stop()
 
 
-# 사이드바 네비게이션
-st.sidebar.title("💎 분석 보고서 목차")
-menu = st.sidebar.radio(
-    "이동할 섹션을 선택하세요:",
-    [
-        "1. 데이터 요약 및 전처리",
-        "2. 상관관계 및 변수 선택 근거",
-        "3. 로그 선형 회귀 모델 결과",
-        "4. 다이아몬드 가격 예측 시뮬레이터"
-    ]
+# CSV 읽기 (인코딩 자동 대응)
+@st.cache_data
+def load_csv(file):
+    for enc in ["utf-8", "cp949", "euc-kr", "utf-8-sig"]:
+        try:
+            file.seek(0)
+            return pd.read_csv(file, encoding=enc)
+        except Exception:
+            continue
+    raise ValueError("CSV 인코딩을 읽을 수 없습니다.")
+
+
+df = load_csv(uploaded_file)
+
+# 4. 결측치 전처리 3단계
+raw_rows = len(df)
+df_step1 = df.dropna(subset=KEY_COLS, how="all")
+df_step2 = df_step1.dropna(subset=[TARGET_COL])
+df_clean = df_step2.dropna(subset=KEY_COLS).copy()
+
+# 종속변수 생성 (기준치 이상: 1, 미만: 0)
+df_clean["target"] = (df_clean[TARGET_COL] >= cpa_threshold).astype(int)
+
+with tab2:
+    st.subheader("4. 데이터 전처리 (결측치 처리)")
+    st.write(
+        "수온, pH, DO, TN, TP 등 핵심 수질 지표가 전부 비어 있는 행은 아무런 정보가 없으므로 삭제하였다. "
+        "종속변수(cpa_val)가 비어 있는 행은 임의 대체 시 모델이 왜곡된 정답을 학습할 수 있으므로 삭제하였다. "
+        "나머지 일부 독립변수만 비어 있는 소수의 행 역시 데이터 손실 영향이 적고 충분한 표본이 확보되어 삭제하였다."
+    )
+
+    col_a, col_b, col_c, col_d = st.columns(4)
+    col_a.metric("원본 전체 행 수", f"{raw_rows:,}행")
+    col_b.metric("1단계(전부 결측 삭제) 후", f"{len(df_step1):,}행")
+    col_c.metric("2단계(cpa_val 결측 삭제) 후", f"{len(df_step2):,}행")
+    col_d.metric("최종(독립변수 결측 삭제) 후", f"{len(df_clean):,}행")
+
+    st.markdown("#### 조류 발생(1) / 미발생(0) 클래스 분포")
+    class_counts = df_clean["target"].value_counts().sort_index()
+    n_zero = int(class_counts.get(0, 0))
+    n_one = int(class_counts.get(1, 0))
+    c1, c2 = st.columns(2)
+    c1.metric("미발생 (0)", f"{n_zero:,}행 ({n_zero / len(df_clean) * 100:.1f}%)")
+    c2.metric("조류 발생 (1)", f"{n_one:,}행 ({n_one / len(df_clean) * 100:.1f}%)")
+
+    st.markdown("#### 전처리 후 핵심 수질 변수 기초통계량")
+    desc_df = df_clean[KEY_COLS].describe().T[["count", "mean", "std", "min", "50%", "max"]]
+    desc_df.index = [COL_NAMES_KR[c] for c in desc_df.index]
+    desc_df.columns = ["개수", "평균", "표준편차", "최솟값", "중앙값", "최댓값"]
+    st.dataframe(desc_df.round(3), use_container_width=True)
+
+# 5. 데이터 분할 (8:2, 층화 추출)
+X = df_clean[FEATURE_COLS]
+y = df_clean["target"]
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
 )
 
-try:
-    df, model, feature_cols, metrics, coef_df, eval_df = load_and_train()
-    data_loaded = True
-except FileNotFoundError:
-    data_loaded = False
-    st.error("⚠️ `diamonds_clean.csv` 파일을 찾을 수 없습니다. GitHub 저장소 루트에 해당 CSV 파일을 함께 업로드해 주세요.")
+# 7. 훈련 데이터 표준화 및 로지스틱 회귀 모델 학습
+scaler = StandardScaler()
+X_train_scaled = scaler.fit_transform(X_train)
+X_test_scaled = scaler.transform(X_test)
 
-st.title("💎 다이아몬드 가격 예측 데이터 분석 보고서")
-st.caption("Kaggle Diamonds Dataset 기반 전처리 · 변수 선택 · Log-Log 다중 선형 회귀 분석")
-st.divider()
+model = LogisticRegression(max_iter=1000, random_state=42)
+model.fit(X_train_scaled, y_train)
+y_pred = model.predict(X_test_scaled)
 
-if data_loaded:
-    # =========================================================================
-    # 섹션 1: 데이터 요약 및 전처리
-    # =========================================================================
-    if menu == "1. 데이터 요약 및 전처리":
-        st.header("1. 데이터 개요 및 전처리 정제 내역")
+# 8. 모델 평가 지표
+acc = accuracy_score(y_test, y_pred)
+prec = precision_score(y_test, y_pred, zero_division=0)
+rec = recall_score(y_test, y_pred, zero_division=0)
+f1 = f1_score(y_test, y_pred, zero_division=0)
 
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("원본 데이터", "53,940 건")
-        col2.metric("중복 제거", "-146 건", "0.27% 제거")
-        col3.metric("이상치 일괄 삭제", "-22 건", "치수 0 및 극단치")
-        col4.metric("최종 정제 데이터", "53,772 건", "보존율 99.69%")
+with tab3:
+    st.subheader("5. 데이터 분할")
+    st.write(
+        f"모델의 학습과 공정한 성능 평가를 위해 전처리를 마친 총 {len(df_clean):,}행의 데이터를 "
+        f"훈련 데이터(Train)와 테스트 데이터(Test)로 8:2 비율로 분할하였다 "
+        f"(훈련 데이터 {len(X_train):,}행, 테스트 데이터 {len(X_test):,}행). "
+        "8:2 비율은 모델이 수질 지표의 패턴을 충분히 학습할 수 있는 데이터(80%)를 확보하면서도, "
+        "과적합 여부를 검증하고 객관적인 일반화 성능을 평가하기에 충분한 테스트 데이터(20%)를 남기는 "
+        "표준적인 분할 방식이기 때문에 선정하였다. 이때 조류 발생 여부(종속변수)의 비율이 한쪽으로 치우쳐 "
+        "모델이 편향되는 것을 방지하기 위해 층화 추출(stratify=y) 방식을 적용하였다."
+    )
 
-        st.subheader("단계별 전처리 요약")
-        prep_table = pd.DataFrame({
-            "단계": ["원본 데이터", "1단계: 중복 제거", "2단계: 물리적 이상치 삭제"],
-            "처리 기준": [
-                "Kaggle diamonds.csv 원본 로드 (10개 변수)",
-                "10개 컬럼 값이 완전히 동일한 중복 행 제거",
-                "x, y, z 중 0 포함(19건) 및 y>20 또는 z>20 극단 오기입(3건) 일괄 삭제"
-            ],
-            "제거 건수": ["-", "146건", "22건"],
-            "잔여 건수": ["53,940건", "53,794건", "53,772건"]
-        })
-        st.table(prep_table)
+    st.subheader("6. 알고리즘 선정")
+    st.write(
+        "본 프로젝트의 목표는 수질 지표를 바탕으로 조류 발생 여부(1)와 미발생(0)이라는 두 가지 범주를 분류하는 "
+        "이진 분류 문제이므로 로지스틱 회귀(Logistic Regression) 알고리즘을 선정하였다. "
+        "로지스틱 회귀는 시그모이드 함수를 통해 특정 사건이 발생할 확률을 0과 1 사이의 값으로 계산할 수 있다."
+    )
 
-        st.subheader("정제 데이터 기초 통계량 (53,772건)")
-        st.dataframe(df.describe().T[['count', 'mean', 'std', 'min', '50%', 'max']].round(3), use_container_width=True)
+    st.subheader("7. 훈련 데이터 로지스틱 회귀 학습 결과")
+    coefs = model.coef_[0]
+    coef_df = pd.DataFrame(
+        {
+            "변수": [COL_NAMES_KR[c] for c in FEATURE_COLS],
+            "표준화 회귀계수": coefs,
+            "오즈비(Odds Ratio)": np.exp(coefs),
+        }
+    ).sort_values("표준화 회귀계수", key=abs, ascending=False)
 
-        col_l, col_r = st.columns(2)
-        with col_l:
-            fig_price = px.histogram(
-                df, x="price", nbins=50,
-                title="원본 가격(Price) 분포 (왜도: 1.62, 우측 편향)",
-                labels={"price": "Price (USD)"}, color_discrete_sequence=["#2E86C1"]
-            )
-            st.plotly_chart(fig_price, use_container_width=True)
-        with col_r:
-            fig_log_price = px.histogram(
-                x=np.log(df["price"]), nbins=50,
-                title="로그 변환 가격 ln(Price) 분포 (왜도: 0.11, 정규분포 근접)",
-                labels={"x": "ln(Price)"}, color_discrete_sequence=["#1ABC9C"]
-            )
-            st.plotly_chart(fig_log_price, use_container_width=True)
+    st.dataframe(coef_df.round(4), use_container_width=True, hide_index=True)
 
-    # =========================================================================
-    # 섹션 2: 상관관계 및 변수 선택 근거
-    # =========================================================================
-    elif menu == "2. 상관관계 및 변수 선택 근거":
-        st.header("2. 상관관계 분석 및 독립변수(4C) 선정 근거")
+with tab4:
+    st.subheader("8. 테스트 데이터 모델 평가")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Accuracy (정확도)", f"{acc:.3f}")
+    m2.metric("Precision (정밀도)", f"{prec:.3f}")
+    m3.metric("Recall (재현율)", f"{rec:.3f}")
+    m4.metric("F1-Score", f"{f1:.3f}")
 
-        df_num = df.copy()
-        df_num['cut'] = df_num['cut'].map(CUT_MAP)
-        df_num['color'] = df_num['color'].map(COLOR_MAP)
-        df_num['clarity'] = df_num['clarity'].map(CLARITY_MAP)
+    cm = confusion_matrix(y_test, y_pred)
+    cm_df = pd.DataFrame(
+        cm,
+        index=["실제 미발생(0)", "실제 발생(1)"],
+        columns=["예측 미발생(0)", "예측 발생(1)"],
+    )
+    st.markdown("#### 혼동 행렬 (Confusion Matrix)")
+    st.table(cm_df)
 
-        cols_order = ['carat', 'cut', 'color', 'clarity', 'depth', 'table', 'x', 'y', 'z', 'price']
-        corr = df_num[cols_order].corr().round(3)
-
-        fig_corr = px.imshow(
-            corr, text_auto=True, aspect="auto", color_continuous_scale="RdBu_r", zmin=-1, zmax=1,
-            title="전체 변수 간 피어슨 상관계수 히트맵"
-        )
-        st.plotly_chart(fig_corr, use_container_width=True)
-
-        st.subheader("핵심 분석 결과 및 변수 선택 논리")
-        st.markdown("""
-        1. **극심한 다중공선성 제거 (`carat` vs `x, y, z`):**
-           - 물리적 치수(`x, y, z`)와 무게(`carat`) 간 상관계수가 **0.977 ~ 0.999**에 달하며, 9개 변수를 모두 투입할 경우 `y`의 VIF가 **501.64**, `carat`이 **25.11**로 폭등합니다.
-           - **`4C` (`carat`, `cut`, `color`, `clarity`)만 독립변수로 선택하면 최대 VIF가 1.28로 낮아져 다중공선성이 완전히 해소**됩니다.
-        2. **심슨의 역설 (등급 변수의 음의 단순 상관계수):**
-           - 고중량(`carat`) 표본에 낮은 등급이 집중 분포하여 단순 상관계수는 `color`(-0.172), `clarity`(-0.146), `cut`(-0.052)로 음수를 보이나, 캐럿을 통제한 다중회귀에서는 보석학 서열대로 명확한 양(+)의 가격 상승 효과를 보입니다.
-        3. **비등간격 반영을 위한 원-핫 인코딩(One-Hot Encoding):**
-           - 보석학 등급은 서열이 존재하지만 등급 간 가격 격차(예: `I1 → SI2` vs `VVS2 → VVS1`)가 일정하지 않으므로, 순서형 정수 인코딩 대신 원-핫 인코딩을 적용해 예측 정확도를 높였습니다.
-        """)
-
-        comp_df = pd.DataFrame({
-            "모델 및 전처리 조합": [
-                "4C (원-핫 인코딩) + ln(carat) → ln(price) [최종 채택]",
-                "4C (순서형 인코딩) + ln(carat) → ln(price)",
-                "4C (원-핫 인코딩) + 원본 carat → ln(price)",
-                "4C (원-핫 인코딩) + 원본 carat → 원본 price"
-            ],
-            "실제 가격($) R²": ["0.9659", "0.9291", "-379.44 (지수 폭발)", "0.9152"],
-            "RMSE ($)": ["$743.83", "$1,049.55", "$76,873.07", "$1,147.81"],
-            "MAE ($)": ["$394.62", "$460.10", "$2,617.28", "$798.93"],
-            "비고": [
-                "가장 안정적이고 높은 예측 정확도 확보",
-                "등급 간 비등간격성을 반영하지 못해 오차 증가",
-                "고중량 구간에서 지수 함수 폭발 발생",
-                "저중량 구간에서 음수($0 미만) 예측 1,021건 발생"
-            ]
-        })
-        st.table(comp_df)
-
-    # =========================================================================
-    # 섹션 3: 로그 선형 회귀 모델 결과
-    # =========================================================================
-    elif menu == "3. 로그 선형 회귀 모델 결과":
-        st.header("3. Log-Log 다중 선형 회귀 모델 학습 및 검증 결과")
-        st.markdown("- **데이터 분할:** `carat` 10분위수 층화 분할 (Train **80%** `43,017건` : Test **20%** `10,755건`, `random_state=42`)")
-        st.markdown(f"- **역변환 보정:** Duan's Smearing Factor = `{metrics['smear_factor']:.6f}` 적용")
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("테스트셋 R² (로그 스케일)", f"{metrics['log_r2']:.4f}")
-        m2.metric("테스트셋 R² (실제 USD)", f"{metrics['usd_r2']:.4f}")
-        m3.metric("테스트셋 RMSE (USD)", f"${metrics['usd_rmse']:,.2f}")
-        m4.metric("테스트셋 MAE / MAPE", f"${metrics['usd_mae']:,.2f} ({metrics['usd_mape']:.2f}%)")
-
-        col_a, col_b = st.columns([1.1, 1.2])
-        with col_a:
-            st.subheader("학습된 회귀 계수 및 가격 상승 효과")
-            st.dataframe(
-                coef_df.style.format({"회귀계수 (β)": "{:.4f}", "가격 상승 효과 (%)": "{:+.2f}%"}),
-                use_container_width=True, height=520
-            )
-
-        with col_b:
-            st.subheader("테스트셋 실제 가격 vs 예측 가격 산점도")
-            sample_eval = eval_df.sample(n=2000, random_state=42)
-            fig_scatter = px.scatter(
-                sample_eval, x="Actual_USD", y="Predicted_USD", opacity=0.45,
-                labels={"Actual_USD": "실제 가격 ($)", "Predicted_USD": "예측 가격 ($)"},
-                title="실제 vs 예측 가격 비교 (테스트셋 2,000건 샘플)"
-            )
-            max_val = max(sample_eval["Actual_USD"].max(), sample_eval["Predicted_USD"].max())
-            fig_scatter.add_trace(
-                go.Scatter(x=[0, max_val], y=[0, max_val], mode="lines", name="기준선 (y=x)", line=dict(color="red", dash="dash"))
-            )
-            st.plotly_chart(fig_scatter, use_container_width=True)
-
-    # =========================================================================
-    # 섹션 4: 다이아몬드 가격 예측 시뮬레이터
-    # =========================================================================
-    elif menu == "4. 다이아몬드 가격 예측 시뮬레이터":
-        st.header("4. 4C 기반 다이아몬드 적정 가격 예측 시뮬레이터")
-        st.markdown("학습된 Log-Log 다중 선형 회귀 모델을 사용하여 다이아몬드의 4C 스펙별 예상 시장 가격을 계산합니다.")
-
-        c1, c2, c3, c4 = st.columns(4)
-        with c1:
-            in_carat = st.number_input("무게 (Carat)", min_value=0.20, max_value=5.01, value=1.00, step=0.01)
-        with c2:
-            in_cut = st.selectbox("커팅 등급 (Cut)", options=CUT_ORDER, index=4)
-        with c3:
-            in_color = st.selectbox("색상 등급 (Color)", options=COLOR_ORDER, index=3)
-        with c4:
-            in_clarity = st.selectbox("투명도 등급 (Clarity)", options=CLARITY_ORDER, index=3)
-
-        # 입력 벡터 생성
-        input_dict = {col: 0 for col in feature_cols}
-        input_dict['log_carat'] = np.log(in_carat)
-
-        if f"cut_{in_cut}" in input_dict:
-            input_dict[f"cut_{in_cut}"] = 1
-        if f"color_{in_color}" in input_dict:
-            input_dict[f"color_{in_color}"] = 1
-        if f"clarity_{in_clarity}" in input_dict:
-            input_dict[f"clarity_{in_clarity}"] = 1
-
-        input_df = pd.DataFrame([input_dict])[feature_cols]
-        pred_log = model.predict(input_df)[0]
-        pred_price = np.exp(pred_log) * metrics['smear_factor']
-
-        # 로그 스케일 RMSE 기반 대략적 신뢰 구간 (±1 RMSE)
-        low_price = np.exp(pred_log - metrics['log_rmse']) * metrics['smear_factor']
-        high_price = np.exp(pred_log + metrics['log_rmse']) * metrics['smear_factor']
-
-        st.divider()
-        res1, res2, res3 = st.columns(3)
-        res1.metric("예측 적정 가격 (USD)", f"${pred_price:,.2f}")
-        res2.metric("예상 오차 범위 (±1σ 구간)", f"${low_price:,.0f} ~ ${high_price:,.0f}")
-        res3.metric("캐럿당 단가 ($/ct)", f"${pred_price / in_carat:,.2f}")
-
-        # 동일 스펙에서 캐럿 변화에 따른 가격 곡선 시각화
-        carat_range = np.linspace(0.2, 3.0, 60)
-        sim_rows = []
-        for c_val in carat_range:
-            row = input_dict.copy()
-            row['log_carat'] = np.log(c_val)
-            sim_rows.append(row)
-        sim_df = pd.DataFrame(sim_rows)[feature_cols]
-        sim_prices = np.exp(model.predict(sim_df)) * metrics['smear_factor']
-
-        fig_curve = px.line(
-            x=carat_range, y=sim_prices,
-            labels={"x": "Carat (무게)", "y": "예측 가격 (USD)"},
-            title=f"선택 등급({in_cut} / {in_color} / {in_clarity}) 기준 캐럿별 가격 상승 곡선"
-        )
-        fig_curve.add_trace(
-            go.Scatter(
-                x=[in_carat], y=[pred_price], mode="markers+text",
-                text=[f"현재 선택 (${pred_price:,.0f})"], textposition="top left",
-                marker=dict(color="red", size=12), name="현재 선택 스펙"
-            )
-        )
-        st.plotly_chart(fig_curve, use_container_width=True)
+    st.subheader("9. 결론")
+    st.write(
+        f"클로로필-a 기준치 {cpa_threshold:.1f} mg/m³를 적용해 훈련 데이터로 학습한 로지스틱 회귀 모델의 "
+        f"테스트 정확도는 {acc:.3f}, 정밀도는 {prec:.3f}, 재현율은 {rec:.3f}, F1-Score는 {f1:.3f}으로 평가되었다. "
+        "향후 여름철(수온 상승기) 데이터를 추가해 학습하면 조류 발생 예측 성능을 더 높일 수 있다."
+    )
